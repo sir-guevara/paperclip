@@ -24,16 +24,16 @@ async function getStore(): Promise<Store> {
     }
     db.run(`CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      email TEXT NOT NULL UNIQUE,
-      password_salt TEXT NOT NULL,
-      password_hash TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS sessions (
+      email TEXT UNIQUE,
+      password_salt TEXT,
+      password_hash TEXT,
+      created_at TEXT
+    )`);
+    db.run(`CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      expires_at TEXT NOT NULL
-    );`);
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      expires_at TEXT
+    )`);
     let writeQueue = Promise.resolve();
     const flush = () => {
       const snapshot = Buffer.from(db.export());
