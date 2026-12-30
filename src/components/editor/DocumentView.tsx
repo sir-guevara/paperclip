@@ -754,9 +754,10 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
               onClick={() => rotatePageAt(current - 1)}
               aria-label="Rotate current page clockwise"
               title="Rotate page clockwise"
-              className="rounded-md p-1.5 hover:bg-accent md:hidden"
+              className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1.5 hover:bg-accent"
             >
               <RotateCw className="size-4" />
+              <span>Rotate</span>
             </button>
             <button
               type="button"
@@ -764,9 +765,10 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
               disabled={count <= 1}
               aria-label="Delete current page"
               title="Delete page"
-              className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40 md:hidden"
+              className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1.5 hover:bg-accent disabled:opacity-40"
             >
               <Trash2 className="size-4" />
+              <span>Delete</span>
             </button>
             <span className="mx-1 h-5 w-px bg-border" />
             <button
