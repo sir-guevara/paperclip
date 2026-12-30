@@ -55,9 +55,9 @@ export function DocBar() {
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-lg overflow-y-auto p-4 sm:max-h-[calc(100dvh-2rem)] sm:w-full sm:rounded-lg sm:p-6">
           <DialogHeader>
-            <DialogTitle className="text-2xl">Download your PDF</DialogTitle>
+            <DialogTitle className="pr-7 text-xl sm:text-2xl">Download your PDF</DialogTitle>
             <DialogDescription>
               Includes everything you've done so far. You can keep working afterwards.
             </DialogDescription>
@@ -71,7 +71,7 @@ export function DocBar() {
               </span>
             </span>
           </label>
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
               {blob ? (
                 <>
@@ -86,7 +86,7 @@ export function DocBar() {
                 </>
               )}
             </p>
-            <Button disabled={!blob} onClick={() => blob && void deliverFile(blob, filename)}>
+            <Button className="w-full shrink-0 sm:w-auto" disabled={!blob} onClick={() => blob && void deliverFile(blob, filename)}>
               <Download /> Download PDF
             </Button>
           </div>

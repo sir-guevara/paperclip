@@ -1,4 +1,4 @@
-import { PDFDocument } from "pdf-lib";
+import { degrees, PDFDocument } from "pdf-lib";
 
 export async function countPages(bytes: Uint8Array): Promise<number> {
   const doc = await PDFDocument.load(bytes);
@@ -46,6 +46,22 @@ export async function movePage(bytes: Uint8Array, from: number, to: number): Pro
   const page = doc.getPage(from);
   doc.removePage(from);
   doc.insertPage(Math.max(0, Math.min(doc.getPageCount(), to)), page);
+  return doc.save();
+}
+
+/** Removes a page from the working PDF. A PDF must retain at least one page. */
+export async function deletePage(bytes: Uint8Array, index: number): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(bytes);
+  if (doc.getPageCount() <= 1) throw new Error("A PDF must have at least one page.");
+  doc.removePage(index);
+  return doc.save();
+}
+
+/** Turns a page clockwise by 90 degrees. */
+export async function rotatePage(bytes: Uint8Array, index: number): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(bytes);
+  const page = doc.getPage(index);
+  page.setRotation(degrees((page.getRotation().angle + 90) % 360));
   return doc.save();
 }
 

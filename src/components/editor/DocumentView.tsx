@@ -1,11 +1,11 @@
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FilePlus2, Loader2, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FilePlus2, Loader2, RotateCw, Trash2, ZoomIn, ZoomOut } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useWorkspace } from "@/components/Workspace";
 import { dateFormatOf, looksLikeDate } from "@/lib/pdf/dates";
 import { addField, moveField, setFieldValue, type ViewRect } from "@/lib/pdf/fields";
 import { readFile } from "@/lib/pdf/download";
-import { countPages, imageToPdf, insertPages, isImageFile, isPdfFile, movedIndex, movePage } from "@/lib/pdf/merge";
+import { countPages, deletePage, imageToPdf, insertPages, isImageFile, isPdfFile, movedIndex, movePage, rotatePage } from "@/lib/pdf/merge";
 import { openPdf, renderPageToCanvas, type PdfJsDocument } from "@/lib/pdf/pdfjs";
 import { cn } from "@/lib/utils";
 import { useEditorState } from "./EditorState";
@@ -109,11 +109,13 @@ type ThumbProps = {
   mark: "before" | "after" | null;
   onGo: () => void;
   onMove: (to: number) => void;
+  onRotate: () => void;
+  onDelete: () => void;
   onDragStart: () => void;
   onDragEnd: () => void;
 };
 
-function Thumb({ doc, index, count, size, active, mark, onGo, onMove, onDragStart, onDragEnd }: ThumbProps) {
+function Thumb({ doc, index, count, size, active, mark, onGo, onMove, onRotate, onDelete, onDragStart, onDragEnd }: ThumbProps) {
   const ref = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [visible, setVisible] = useState(false);
@@ -187,13 +189,19 @@ function Thumb({ doc, index, count, size, active, mark, onGo, onMove, onDragStar
           style={{ aspectRatio: `${size.w} / ${size.h}` }}
         />
       </div>
-      <div className="mt-1 flex items-center justify-center gap-1">
+      <div className="mt-1 flex items-center justify-center gap-0.5">
         <button type="button" className={arrow} disabled={index === 0} onClick={() => onMove(index - 1)} aria-label={`Move page ${index + 1} up`}>
           <ChevronUp className="size-3.5" />
         </button>
         <span className={cn("min-w-4 text-xs", active ? "font-semibold text-foreground" : "text-muted-foreground")}>{index + 1}</span>
         <button type="button" className={arrow} disabled={index === count - 1} onClick={() => onMove(index + 1)} aria-label={`Move page ${index + 1} down`}>
           <ChevronDown className="size-3.5" />
+        </button>
+        <button type="button" className={arrow} onClick={onRotate} aria-label={`Rotate page ${index + 1}`} title="Rotate page clockwise">
+          <RotateCw className="size-3.5" />
+        </button>
+        <button type="button" className={arrow} disabled={count <= 1} onClick={onDelete} aria-label={`Delete page ${index + 1}`} title="Delete page">
+          <Trash2 className="size-3.5" />
         </button>
       </div>
     </div>
@@ -411,6 +419,18 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
     }));
   };
 
+  const deletePageAt = (index: number) => {
+    if (count <= 1) return;
+    void update(async (b) => ({
+      bytes: await deletePage(b, index),
+      marks: (ms) => ms.filter((m) => m.page !== index).map((m) => (m.page > index ? { ...m, page: m.page - 1 } : m)),
+    }));
+  };
+
+  const rotatePageAt = (index: number) => {
+    void update((b) => rotatePage(b, index));
+  };
+
   /** The gap (0 = before the first page) nearest to where the pointer is. */
   const slotAt = (e: React.DragEvent) => {
     const thumbsEls = Array.from(navRef.current?.querySelectorAll("[data-thumb]") ?? []);
@@ -461,6 +481,8 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
                 mark={slot === i ? "before" : slot === count && i === count - 1 ? "after" : null}
                 onGo={() => go(i + 1)}
                 onMove={(to) => movePageTo(i, to)}
+                onRotate={() => rotatePageAt(i)}
+                onDelete={() => deletePageAt(i)}
                 onDragStart={() => (dragFrom.current = i)}
                 onDragEnd={() => {
                   dragFrom.current = null;
@@ -542,8 +564,11 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
       </div>
 
       {view && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex justify-center">
-          <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-border bg-background px-2 py-1.5 text-sm shadow-sheet">
+        <div className="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex justify-center px-2">
+          <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border border-border bg-background px-2 py-1.5 text-sm shadow-sheet">
+            <button type="button" onClick={() => pickRef.current?.click()} disabled={adding} aria-label="Add pages" title="Add pages" className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40 md:hidden">
+              {adding ? <Loader2 className="size-4 animate-spin" /> : <FilePlus2 className="size-4" />}
+            </button>
             <button type="button" onClick={() => go(current - 1)} disabled={current <= 1} aria-label="Previous page" className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40">
               <ChevronLeft className="size-4" />
             </button>
@@ -552,6 +577,13 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
             </span>
             <button type="button" onClick={() => go(current + 1)} disabled={current >= count} aria-label="Next page" className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40">
               <ChevronRight className="size-4" />
+            </button>
+            <span className="mx-1 h-5 w-px bg-border md:hidden" />
+            <button type="button" onClick={() => rotatePageAt(current - 1)} aria-label="Rotate current page clockwise" title="Rotate page clockwise" className="rounded-md p-1.5 hover:bg-accent md:hidden">
+              <RotateCw className="size-4" />
+            </button>
+            <button type="button" onClick={() => deletePageAt(current - 1)} disabled={count <= 1} aria-label="Delete current page" title="Delete page" className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40 md:hidden">
+              <Trash2 className="size-4" />
             </button>
             <span className="mx-1 h-5 w-px bg-border" />
             <button type="button" onClick={() => step(-1)} disabled={zoom === ZOOMS[0]} aria-label="Zoom out" className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40">
