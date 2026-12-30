@@ -35,6 +35,8 @@ export type FieldInfo = {
   value?: string;
   /** Which of the kinds offered here this field is; null for the rest (choice groups, lists, signatures, buttons). */
   kind: FieldKind | null;
+  /** Signature-like text boxes and native signature widgets are handled with image stamps. */
+  purpose: "signature" | "initials" | null;
   /** The ids of the field's boxes on the pages, as pdf.js reports them. */
   ids: string[];
   /** A field with exactly one box can be switched to another kind. */
@@ -43,7 +45,32 @@ export type FieldInfo = {
   options?: string[];
 };
 
-export type FieldEdit = { index: number; name?: string; label?: string; value?: string; options?: string[] };
+export type FieldPurpose = "signature" | "initials";
+
+/** Reads common field names and accessible labels used for signature and initials boxes. */
+export function identifyFieldPurpose(name: string, label = ""): FieldPurpose | null {
+  const words = new Set(
+    `${name} ${label}`
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean),
+  );
+  if (["initial", "initials", "init"].some((word) => words.has(word))) return "initials";
+  if (
+    ["signature", "signatures", "sign", "signed", "signer", "sig"].some((word) => words.has(word))
+  )
+    return "signature";
+  return null;
+}
+
+export type FieldEdit = {
+  index: number;
+  name?: string;
+  label?: string;
+  value?: string;
+  options?: string[];
+};
 
 const DATE_SCRIPT = "mm/dd/yyyy";
 
@@ -51,14 +78,22 @@ function isDate(field: PDFField): boolean {
   const aa = field.acroField.dict.lookup(PDFName.of("AA"));
   const format = aa instanceof PDFDict ? aa.lookup(PDFName.of("F")) : undefined;
   const js = format instanceof PDFDict ? format.lookup(PDFName.of("JS")) : undefined;
-  return (js instanceof PDFString || js instanceof PDFHexString) && js.decodeText().includes("AFDate");
+  return (
+    (js instanceof PDFString || js instanceof PDFHexString) && js.decodeText().includes("AFDate")
+  );
 }
 
 function setDate(doc: PDFDocument, field: PDFField, on: boolean) {
   const key = PDFName.of("AA");
   if (!on) return void field.acroField.dict.delete(key);
-  const script = (fn: string) => ({ S: "JavaScript", JS: PDFHexString.fromText(`${fn}("${DATE_SCRIPT}");`) });
-  field.acroField.dict.set(key, doc.context.obj({ F: script("AFDate_FormatEx"), K: script("AFDate_KeystrokeEx") }));
+  const script = (fn: string) => ({
+    S: "JavaScript",
+    JS: PDFHexString.fromText(`${fn}("${DATE_SCRIPT}");`),
+  });
+  field.acroField.dict.set(
+    key,
+    doc.context.obj({ F: script("AFDate_FormatEx"), K: script("AFDate_KeystrokeEx") }),
+  );
 }
 
 function kindOf(field: PDFField): FieldKind | null {
@@ -99,8 +134,13 @@ export async function readFields(bytes: Uint8Array): Promise<FieldInfo[]> {
     .map((field, index) => {
       const full = field.getName();
       const name = field.acroField.getPartialName() ?? full;
-      const parent = full.endsWith(name) ? full.slice(0, full.length - name.length).replace(/\.$/, "") : "";
-      const kind = kindOf(field);
+      const parent = full.endsWith(name)
+        ? full.slice(0, full.length - name.length).replace(/\.$/, "")
+        : "";
+      const label = labelOf(field);
+      const purpose =
+        field instanceof PDFSignature ? "signature" : identifyFieldPurpose(full, label);
+      const kind = purpose ? null : kindOf(field);
       const ids = field.acroField.getWidgets().flatMap((w) => {
         const ref = refs.get(w.dict);
         return ref ? [`${ref.objectNumber}R`] : [];
@@ -109,13 +149,21 @@ export async function readFields(bytes: Uint8Array): Promise<FieldInfo[]> {
         index,
         parent,
         name,
-        type: kind === "date" ? "Date" : typeOf(field),
-        label: labelOf(field),
+        type:
+          purpose === "signature"
+            ? "Signature"
+            : purpose === "initials"
+              ? "Initials"
+              : kind === "date"
+                ? "Date"
+                : typeOf(field),
+        label,
         kind,
+        purpose,
         ids,
-        canConvert: kind !== null && ids.length === 1,
+        canConvert: purpose === null && kind !== null && ids.length === 1,
       };
-      if (field instanceof PDFTextField) {
+      if (field instanceof PDFTextField && !purpose) {
         try {
           info.value = field.getText() ?? "";
         } catch {
@@ -188,7 +236,11 @@ function locate(doc: PDFDocument, target: FieldTarget): { field: PDFField; box?:
   const box = ref ? doc.context.lookup(ref) : undefined;
   if (ref && box instanceof PDFDict) {
     const find = () =>
-      form.getFields().find((f) => f.acroField.dict === box || f.acroField.getWidgets().some((w) => w.dict === box));
+      form
+        .getFields()
+        .find(
+          (f) => f.acroField.dict === box || f.acroField.getWidgets().some((w) => w.dict === box),
+        );
     let field = find();
     if (!field) {
       let top = ref;
@@ -233,7 +285,8 @@ function setButton(field: PDFCheckBox | PDFRadioGroup, box: PDFDict | undefined,
     return;
   }
   const value = on ? state : OFF;
-  const unison = field instanceof PDFCheckBox || (field.acroField.getFlags() & RADIOS_IN_UNISON) !== 0;
+  const unison =
+    field instanceof PDFCheckBox || (field.acroField.getFlags() & RADIOS_IN_UNISON) !== 0;
   const clicked = box ?? boxes[0];
   field.acroField.dict.set(PDFName.of("V"), value);
   for (const b of boxes) {
@@ -259,7 +312,10 @@ export async function setFieldValue(
 export type FieldFill = { target: FieldTarget; value: string | boolean };
 
 /** Fills in several fields in one go, in order. Returns the names of any that could not be filled. */
-export async function setFieldValues(bytes: Uint8Array, fills: FieldFill[]): Promise<{ bytes: Uint8Array; failed: string[] }> {
+export async function setFieldValues(
+  bytes: Uint8Array,
+  fills: FieldFill[],
+): Promise<{ bytes: Uint8Array; failed: string[] }> {
   const doc = await PDFDocument.load(bytes);
   const failed: string[] = [];
   for (const { target, value } of fills) {
@@ -278,7 +334,8 @@ function applyValue(doc: PDFDocument, target: FieldTarget, value: string | boole
     const max = field.getMaxLength();
     const text = max === undefined ? String(value) : String(value).slice(0, max);
     field.setText(text === "" ? undefined : text);
-  } else if (field instanceof PDFCheckBox || field instanceof PDFRadioGroup) setButton(field, box, value === true);
+  } else if (field instanceof PDFCheckBox || field instanceof PDFRadioGroup)
+    setButton(field, box, value === true);
   else if (field instanceof PDFDropdown) field.select(String(value));
   else throw new Error("This kind of field can't be filled in here");
 }
@@ -292,13 +349,30 @@ function toPageRect(page: PDFPage, r: ViewRect) {
   const at = (x: number, y: number) => ({ x: a * x + c * y + e, y: b * x + d * y + f });
   const p1 = at(r.x, viewHeight - r.y);
   const p2 = at(r.x + r.w, viewHeight - r.y - r.h);
-  return { x: Math.min(p1.x, p2.x), y: Math.min(p1.y, p2.y), width: Math.abs(p2.x - p1.x), height: Math.abs(p2.y - p1.y) };
+  return {
+    x: Math.min(p1.x, p2.x),
+    y: Math.min(p1.y, p2.y),
+    width: Math.abs(p2.x - p1.x),
+    height: Math.abs(p2.y - p1.y),
+  };
 }
 
 type PageRect = ReturnType<typeof toPageRect>;
-const NEW_NAMES: Record<FieldKind, string> = { text: "Text", date: "Date", checkbox: "Checkbox", dropdown: "Dropdown" };
+const NEW_NAMES: Record<FieldKind, string> = {
+  text: "Text",
+  date: "Date",
+  checkbox: "Checkbox",
+  dropdown: "Dropdown",
+};
 
-function create(doc: PDFDocument, kind: FieldKind, name: string, page: PDFPage, rect: PageRect, options?: string[]): PDFField {
+function create(
+  doc: PDFDocument,
+  kind: FieldKind,
+  name: string,
+  page: PDFPage,
+  rect: PageRect,
+  options?: string[],
+): PDFField {
   const form = doc.getForm();
   // pdf-lib draws the border outside the box it is given, so hand it a box that much smaller.
   const borderWidth = 0.75;
@@ -336,7 +410,12 @@ export async function addField(
 ): Promise<{ bytes: Uint8Array; name: string }> {
   const doc = await PDFDocument.load(bytes);
   const page = doc.getPage(pageIndex);
-  const taken = new Set(doc.getForm().getFields().map((f) => f.getName()));
+  const taken = new Set(
+    doc
+      .getForm()
+      .getFields()
+      .map((f) => f.getName()),
+  );
   let n = 1;
   while (taken.has(`${NEW_NAMES[kind]} ${n}`)) n++;
   const name = `${NEW_NAMES[kind]} ${n}`;
@@ -365,12 +444,17 @@ export async function removeField(bytes: Uint8Array, target: FieldTarget): Promi
 }
 
 /** Switches a field to another kind, keeping its name, label and place on the page. What was filled in is kept only between text and date. */
-export async function changeFieldType(bytes: Uint8Array, target: FieldTarget, kind: FieldKind): Promise<Uint8Array> {
+export async function changeFieldType(
+  bytes: Uint8Array,
+  target: FieldTarget,
+  kind: FieldKind,
+): Promise<Uint8Array> {
   const doc = await PDFDocument.load(bytes);
   const { field } = locate(doc, target);
   const from = kindOf(field);
   const [widget, ...more] = field.acroField.getWidgets();
-  if (!from || !widget || more.length) throw new Error("This field can't be changed to another kind");
+  if (!from || !widget || more.length)
+    throw new Error("This field can't be changed to another kind");
   if (from === kind) return bytes;
   const textual = (k: FieldKind) => k === "text" || k === "date";
   if (textual(from) && textual(kind)) {
@@ -391,7 +475,12 @@ export async function changeFieldType(bytes: Uint8Array, target: FieldTarget, ki
 }
 
 /** Moves or resizes one box of a field on its page. */
-export async function moveField(bytes: Uint8Array, target: FieldTarget, pageIndex: number, rect: ViewRect): Promise<Uint8Array> {
+export async function moveField(
+  bytes: Uint8Array,
+  target: FieldTarget,
+  pageIndex: number,
+  rect: ViewRect,
+): Promise<Uint8Array> {
   const doc = await PDFDocument.load(bytes);
   const { field, box } = locate(doc, target);
   const widgets = field.acroField.getWidgets();

@@ -1,11 +1,38 @@
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FilePlus2, Loader2, RotateCw, Trash2, ZoomIn, ZoomOut } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  FilePlus2,
+  Loader2,
+  RotateCw,
+  Trash2,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useWorkspace } from "@/components/Workspace";
 import { dateFormatOf, looksLikeDate } from "@/lib/pdf/dates";
-import { addField, moveField, setFieldValue, type ViewRect } from "@/lib/pdf/fields";
+import {
+  addField,
+  identifyFieldPurpose,
+  moveField,
+  setFieldValue,
+  type ViewRect,
+} from "@/lib/pdf/fields";
 import { readFile } from "@/lib/pdf/download";
-import { countPages, deletePage, imageToPdf, insertPages, isImageFile, isPdfFile, movedIndex, movePage, rotatePage } from "@/lib/pdf/merge";
+import {
+  countPages,
+  deletePage,
+  imageToPdf,
+  insertPages,
+  isImageFile,
+  isPdfFile,
+  movedIndex,
+  movePage,
+  rotatePage,
+} from "@/lib/pdf/merge";
 import { openPdf, renderPageToCanvas, type PdfJsDocument } from "@/lib/pdf/pdfjs";
 import { cn } from "@/lib/utils";
 import { useEditorState } from "./EditorState";
@@ -13,7 +40,13 @@ import type { FieldBoxInfo } from "./FieldLayer";
 import { PageView, type EditorApi, type PageField } from "./PageView";
 
 /** `redraw` goes up when something filled in on the page needs it drawn again. */
-type PageInfo = { w: number; h: number; fields: PageField[]; boxes: FieldBoxInfo[]; redraw: number };
+type PageInfo = {
+  w: number;
+  h: number;
+  fields: PageField[];
+  boxes: FieldBoxInfo[];
+  redraw: number;
+};
 type View = { doc: PdfJsDocument; pages: PageInfo[] };
 
 /** What pdf.js reports about a fillable field's box on a page; only the parts used here. */
@@ -42,6 +75,12 @@ type Widget = {
 
 function toField(a: Widget, rect: number[]): PageField | null {
   if (a.subtype !== "Widget" || a.readOnly || a.hidden || !a.id) return null;
+  const purpose =
+    a.fieldType === "Sig" || a.fieldType === "Signature"
+      ? "signature"
+      : a.fieldType === "Tx"
+        ? identifyFieldPurpose(a.fieldName ?? "", a.alternativeText ?? "")
+        : null;
   const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = rect;
   const base = {
     id: a.id,
@@ -61,6 +100,7 @@ function toField(a: Widget, rect: number[]): PageField | null {
     multiline: false,
     options: [],
   };
+  if (purpose) return { ...base, kind: purpose };
   const text = Array.isArray(a.fieldValue) ? a.fieldValue[0] : a.fieldValue;
   if (a.fieldType === "Tx") {
     const acts = a.actions;
@@ -69,7 +109,9 @@ function toField(a: Widget, rect: number[]): PageField | null {
     const declared = dateFormatOf(scripts);
     // A calendar needs room; narrow boxes (one digit each, say) stay plain text.
     const roomy = !a.multiLine && base.w >= 48;
-    const date = declared ?? (roomy && !scripts.length && looksLikeDate(a.fieldName, a.alternativeText) ? "" : null);
+    const date =
+      declared ??
+      (roomy && !scripts.length && looksLikeDate(a.fieldName, a.alternativeText) ? "" : null);
     return {
       ...base,
       kind: "text",
@@ -80,7 +122,12 @@ function toField(a: Widget, rect: number[]): PageField | null {
     };
   }
   if (a.fieldType === "Btn" && a.checkBox)
-    return { ...base, kind: "checkbox", option: a.exportValue ?? "", checked: !!a.exportValue && a.fieldValue === a.exportValue };
+    return {
+      ...base,
+      kind: "checkbox",
+      option: a.exportValue ?? "",
+      checked: !!a.exportValue && a.fieldValue === a.exportValue,
+    };
   if (a.fieldType === "Btn" && a.radioButton)
     return {
       ...base,
@@ -115,7 +162,20 @@ type ThumbProps = {
   onDragEnd: () => void;
 };
 
-function Thumb({ doc, index, count, size, active, mark, onGo, onMove, onRotate, onDelete, onDragStart, onDragEnd }: ThumbProps) {
+function Thumb({
+  doc,
+  index,
+  count,
+  size,
+  active,
+  mark,
+  onGo,
+  onMove,
+  onRotate,
+  onDelete,
+  onDragStart,
+  onDragEnd,
+}: ThumbProps) {
   const ref = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [visible, setVisible] = useState(false);
@@ -123,9 +183,12 @@ function Thumb({ doc, index, count, size, active, mark, onGo, onMove, onRotate, 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setVisible(true), {
-      rootMargin: "400px 0px",
-    });
+    const io = new IntersectionObserver(
+      (entries) => entries.some((e) => e.isIntersecting) && setVisible(true),
+      {
+        rootMargin: "400px 0px",
+      },
+    );
     io.observe(el);
     return () => io.disconnect();
   }, []);
@@ -159,10 +222,19 @@ function Thumb({ doc, index, count, size, active, mark, onGo, onMove, onRotate, 
     if (active) ref.current?.scrollIntoView({ block: "nearest" });
   }, [active]);
 
-  const arrow = "rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30";
+  const arrow =
+    "rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30";
   return (
     <div ref={ref} data-thumb className="relative text-center">
-      {mark && <span aria-hidden className={cn("absolute inset-x-0 h-1 rounded-full bg-primary", mark === "before" ? "-top-2.5" : "-bottom-2.5")} />}
+      {mark && (
+        <span
+          aria-hidden
+          className={cn(
+            "absolute inset-x-0 h-1 rounded-full bg-primary",
+            mark === "before" ? "-top-2.5" : "-bottom-2.5",
+          )}
+        />
+      )}
       <div
         role="button"
         tabIndex={0}
@@ -190,17 +262,49 @@ function Thumb({ doc, index, count, size, active, mark, onGo, onMove, onRotate, 
         />
       </div>
       <div className="mt-1 flex items-center justify-center gap-0.5">
-        <button type="button" className={arrow} disabled={index === 0} onClick={() => onMove(index - 1)} aria-label={`Move page ${index + 1} up`}>
+        <button
+          type="button"
+          className={arrow}
+          disabled={index === 0}
+          onClick={() => onMove(index - 1)}
+          aria-label={`Move page ${index + 1} up`}
+        >
           <ChevronUp className="size-3.5" />
         </button>
-        <span className={cn("min-w-4 text-xs", active ? "font-semibold text-foreground" : "text-muted-foreground")}>{index + 1}</span>
-        <button type="button" className={arrow} disabled={index === count - 1} onClick={() => onMove(index + 1)} aria-label={`Move page ${index + 1} down`}>
+        <span
+          className={cn(
+            "min-w-4 text-xs",
+            active ? "font-semibold text-foreground" : "text-muted-foreground",
+          )}
+        >
+          {index + 1}
+        </span>
+        <button
+          type="button"
+          className={arrow}
+          disabled={index === count - 1}
+          onClick={() => onMove(index + 1)}
+          aria-label={`Move page ${index + 1} down`}
+        >
           <ChevronDown className="size-3.5" />
         </button>
-        <button type="button" className={arrow} onClick={onRotate} aria-label={`Rotate page ${index + 1}`} title="Rotate page clockwise">
+        <button
+          type="button"
+          className={arrow}
+          onClick={onRotate}
+          aria-label={`Rotate page ${index + 1}`}
+          title="Rotate page clockwise"
+        >
           <RotateCw className="size-3.5" />
         </button>
-        <button type="button" className={arrow} disabled={count <= 1} onClick={onDelete} aria-label={`Delete page ${index + 1}`} title="Delete page">
+        <button
+          type="button"
+          className={arrow}
+          disabled={count <= 1}
+          onClick={onDelete}
+          aria-label={`Delete page ${index + 1}`}
+          title="Delete page"
+        >
           <Trash2 className="size-3.5" />
         </button>
       </div>
@@ -262,7 +366,14 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
             const [x2 = 0, y2 = 0] = vp.convertToViewportPoint(rx2, ry2) as number[];
             const f = toField(a, [x1, y1, x2, y2]);
             if (f) fields.push(f);
-            boxes.push({ id: a.id, name: a.fieldName || "Field", x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) });
+            boxes.push({
+              id: a.id,
+              name: a.fieldName || "Field",
+              x: Math.min(x1, x2),
+              y: Math.min(y1, y2),
+              w: Math.abs(x2 - x1),
+              h: Math.abs(y2 - y1),
+            });
           }
           pages.push({ w: vp.width, h: vp.height, fields, boxes, redraw: 0 });
         }
@@ -274,7 +385,9 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
         shown.current = doc;
         setView({ doc, pages });
         const added = justAdded.current;
-        const fresh = added ? pages.flatMap((p) => p.boxes).find((b) => b.name === added) : undefined;
+        const fresh = added
+          ? pages.flatMap((p) => p.boxes).find((b) => b.name === added)
+          : undefined;
         if (fresh) {
           justAdded.current = null;
           selectField(fresh.id);
@@ -321,7 +434,10 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
     };
   }, [count, zoom]);
 
-  const go = (n: number) => document.getElementById(`page-${Math.max(1, Math.min(count, n))}`)?.scrollIntoView({ block: "start" });
+  const go = (n: number) =>
+    document
+      .getElementById(`page-${Math.max(1, Math.min(count, n))}`)
+      ?.scrollIntoView({ block: "start" });
   const step = (by: number) => {
     const i = ZOOMS.indexOf(zoom);
     setZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, i + by))] ?? 1);
@@ -342,15 +458,20 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
           let touched = false;
           const fields = page.fields.map((f) => {
             let next = f;
-            if (f.id === field.id) next = button ? { ...f, checked: value === true } : { ...f, value: String(value) };
+            if (f.id === field.id)
+              next = button ? { ...f, checked: value === true } : { ...f, value: String(value) };
             else if (button && f.name === field.name && f.kind === field.kind) {
               // The other boxes of the same field: the same answer follows along, another answer is cleared.
-              const follows = value === true && f.option === field.option && (f.kind === "checkbox" || f.unison);
+              const follows =
+                value === true && f.option === field.option && (f.kind === "checkbox" || f.unison);
               next = { ...f, checked: follows };
-            } else if (!button && f.name === field.name && f.kind === field.kind) next = { ...f, value: String(value) };
+            } else if (!button && f.name === field.name && f.kind === field.kind)
+              next = { ...f, value: String(value) };
             if (next === f) return f;
             touched = true;
-            v.doc.annotationStorage.setValue(next.id, { value: button ? next.checked : next.value });
+            v.doc.annotationStorage.setValue(next.id, {
+              value: button ? next.checked : next.value,
+            });
             return next;
           });
           return touched ? { ...page, fields, redraw: page.redraw + 1 } : page;
@@ -393,7 +514,9 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
     const parts: Uint8Array[] = [];
     for (const file of wanted) {
       try {
-        const part = isPdfFile(file) ? await readFile(file) : await imageToPdf(file, first && { w: first.w, h: first.h });
+        const part = isPdfFile(file)
+          ? await readFile(file)
+          : await imageToPdf(file, first && { w: first.w, h: first.h });
         await countPages(part);
         parts.push(part);
       } catch {
@@ -405,7 +528,10 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
         const out = await insertPages(b, parts, at);
         toast.success(out.count === 1 ? "1 page added." : `${out.count} pages added.`);
         // Anything added in the editor stays on the page it was put on.
-        return { bytes: out.bytes, marks: (ms) => ms.map((m) => (m.page >= at ? { ...m, page: m.page + out.count } : m)) };
+        return {
+          bytes: out.bytes,
+          marks: (ms) => ms.map((m) => (m.page >= at ? { ...m, page: m.page + out.count } : m)),
+        };
       });
     }
     setAdding(false);
@@ -423,7 +549,10 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
     if (count <= 1) return;
     void update(async (b) => ({
       bytes: await deletePage(b, index),
-      marks: (ms) => ms.filter((m) => m.page !== index).map((m) => (m.page > index ? { ...m, page: m.page - 1 } : m)),
+      marks: (ms) =>
+        ms
+          .filter((m) => m.page !== index)
+          .map((m) => (m.page > index ? { ...m, page: m.page - 1 } : m)),
     }));
   };
 
@@ -440,24 +569,38 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
     });
     return i < 0 ? thumbsEls.length : i;
   };
-  const ours = (e: React.DragEvent) => dragFrom.current !== null || e.dataTransfer.types.includes("Files");
+  const ours = (e: React.DragEvent) =>
+    dragFrom.current !== null || e.dataTransfer.types.includes("Files");
 
-  const top = editing ? "md:top-[6.5rem] md:h-[calc(100vh-6.5rem)]" : "md:top-14 md:h-[calc(100vh-3.5rem)]";
+  const top = editing
+    ? "md:top-[6.5rem] md:h-[calc(100vh-6.5rem)]"
+    : "md:top-14 md:h-[calc(100vh-3.5rem)]";
 
   return (
     <div className="flex min-w-0 flex-1">
-      <aside className={cn("relative hidden shrink-0 border-r border-border bg-background md:sticky md:block", top, thumbs ? "w-44" : "w-0")}>
+      <aside
+        className={cn(
+          "relative hidden shrink-0 border-r border-border bg-background md:sticky md:block",
+          top,
+          thumbs ? "w-44" : "w-0",
+        )}
+      >
         {thumbs && view && (
           <nav
             ref={navRef}
             aria-label="Pages"
-            className={cn("h-full space-y-4 overflow-y-auto px-6 py-5", slot !== null && "bg-primary-soft")}
+            className={cn(
+              "h-full space-y-4 overflow-y-auto px-6 py-5",
+              slot !== null && "bg-primary-soft",
+            )}
             onDragOver={(e) => {
               if (!ours(e)) return;
               e.preventDefault();
               setSlot(slotAt(e));
             }}
-            onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setSlot(null)}
+            onDragLeave={(e) =>
+              !e.currentTarget.contains(e.relatedTarget as Node | null) && setSlot(null)
+            }
             onDrop={(e) => {
               if (!ours(e)) return;
               e.preventDefault();
@@ -496,7 +639,11 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
               onClick={() => pickRef.current?.click()}
               className="flex w-full flex-col items-center gap-1 rounded-md border border-dashed border-input bg-card px-1 py-3 text-xs text-muted-foreground hover:border-primary hover:text-foreground"
             >
-              {adding ? <Loader2 className="size-4 animate-spin" /> : <FilePlus2 className="size-4" />}
+              {adding ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <FilePlus2 className="size-4" />
+              )}
               <span className="font-semibold text-foreground">Add pages</span>
               <span>or drop a PDF or picture here</span>
             </button>
@@ -566,31 +713,79 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
       {view && (
         <div className="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex justify-center px-2">
           <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border border-border bg-background px-2 py-1.5 text-sm shadow-sheet">
-            <button type="button" onClick={() => pickRef.current?.click()} disabled={adding} aria-label="Add pages" title="Add pages" className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40 md:hidden">
-              {adding ? <Loader2 className="size-4 animate-spin" /> : <FilePlus2 className="size-4" />}
+            <button
+              type="button"
+              onClick={() => pickRef.current?.click()}
+              disabled={adding}
+              aria-label="Add pages"
+              title="Add pages"
+              className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40 md:hidden"
+            >
+              {adding ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <FilePlus2 className="size-4" />
+              )}
             </button>
-            <button type="button" onClick={() => go(current - 1)} disabled={current <= 1} aria-label="Previous page" className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40">
+            <button
+              type="button"
+              onClick={() => go(current - 1)}
+              disabled={current <= 1}
+              aria-label="Previous page"
+              className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40"
+            >
               <ChevronLeft className="size-4" />
             </button>
             <span className="min-w-14 text-center tabular-nums" aria-live="polite">
               {current} / {count}
             </span>
-            <button type="button" onClick={() => go(current + 1)} disabled={current >= count} aria-label="Next page" className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40">
+            <button
+              type="button"
+              onClick={() => go(current + 1)}
+              disabled={current >= count}
+              aria-label="Next page"
+              className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40"
+            >
               <ChevronRight className="size-4" />
             </button>
             <span className="mx-1 h-5 w-px bg-border md:hidden" />
-            <button type="button" onClick={() => rotatePageAt(current - 1)} aria-label="Rotate current page clockwise" title="Rotate page clockwise" className="rounded-md p-1.5 hover:bg-accent md:hidden">
+            <button
+              type="button"
+              onClick={() => rotatePageAt(current - 1)}
+              aria-label="Rotate current page clockwise"
+              title="Rotate page clockwise"
+              className="rounded-md p-1.5 hover:bg-accent md:hidden"
+            >
               <RotateCw className="size-4" />
             </button>
-            <button type="button" onClick={() => deletePageAt(current - 1)} disabled={count <= 1} aria-label="Delete current page" title="Delete page" className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40 md:hidden">
+            <button
+              type="button"
+              onClick={() => deletePageAt(current - 1)}
+              disabled={count <= 1}
+              aria-label="Delete current page"
+              title="Delete page"
+              className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40 md:hidden"
+            >
               <Trash2 className="size-4" />
             </button>
             <span className="mx-1 h-5 w-px bg-border" />
-            <button type="button" onClick={() => step(-1)} disabled={zoom === ZOOMS[0]} aria-label="Zoom out" className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40">
+            <button
+              type="button"
+              onClick={() => step(-1)}
+              disabled={zoom === ZOOMS[0]}
+              aria-label="Zoom out"
+              className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40"
+            >
               <ZoomOut className="size-4" />
             </button>
             <span className="min-w-12 text-center tabular-nums">{Math.round(zoom * 100)}%</span>
-            <button type="button" onClick={() => step(1)} disabled={zoom === ZOOMS[ZOOMS.length - 1]} aria-label="Zoom in" className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40">
+            <button
+              type="button"
+              onClick={() => step(1)}
+              disabled={zoom === ZOOMS[ZOOMS.length - 1]}
+              aria-label="Zoom in"
+              className="rounded-md p-1.5 hover:bg-accent disabled:opacity-40"
+            >
               <ZoomIn className="size-4" />
             </button>
           </div>

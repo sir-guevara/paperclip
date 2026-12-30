@@ -3,9 +3,23 @@ import { useEffect, useRef, useState } from "react";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatDate } from "@/lib/pdf/dates";
-import { TEXT_LINE_HEIGHT, pathData, shapeLineWidth, shapePath, type Mark, type ShapeKind, type TextMark } from "@/lib/pdf/annotate";
+import {
+  TEXT_LINE_HEIGHT,
+  pathData,
+  shapeLineWidth,
+  shapePath,
+  type Mark,
+  type ShapeKind,
+  type TextMark,
+} from "@/lib/pdf/annotate";
 import { renderPageToCanvas, type PdfJsDocument } from "@/lib/pdf/pdfjs";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { FieldLayer, type FieldDesign } from "./FieldLayer";
 import type { Stamp } from "./SignaturePad";
@@ -37,11 +51,22 @@ const HIGHLIGHT = "#ffe14d";
 const newId = () => crypto.randomUUID();
 
 function shift(m: Mark, dx: number, dy: number): Mark {
-  if (m.kind === "path") return { ...m, points: m.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
+  if (m.kind === "path")
+    return { ...m, points: m.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
   return { ...m, x: m.x + dx, y: m.y + dy };
 }
 
-function TextBox({ mark, scale, ed, onGrab }: { mark: TextMark; scale: number; ed: EditorApi; onGrab: (e: React.PointerEvent) => void }) {
+function TextBox({
+  mark,
+  scale,
+  ed,
+  onGrab,
+}: {
+  mark: TextMark;
+  scale: number;
+  ed: EditorApi;
+  onGrab: (e: React.PointerEvent) => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const editing = ed.editingId === mark.id;
   const selected = ed.selectedId === mark.id;
@@ -115,7 +140,7 @@ export type PageField = {
   /** This box's own id in the PDF; several boxes can share one field name. */
   id: string;
   name: string;
-  kind: "text" | "checkbox" | "radio" | "select";
+  kind: "text" | "checkbox" | "radio" | "select" | "signature" | "initials";
   /** For a checkbox or choice button: the answer this box stands for. */
   option: string;
   /** Choice buttons that stand for the same answer switch together (the form's "in unison" setting). */
@@ -135,10 +160,17 @@ export type PageField = {
   options: { value: string; label: string }[];
 };
 
-type FieldProps = { field: PageField; scale: number; passive: boolean; onFill: (field: PageField, value: string | boolean) => void };
+type FieldProps = {
+  field: PageField;
+  scale: number;
+  passive: boolean;
+  page: number;
+  ed: EditorApi;
+  onFill: (field: PageField, value: string | boolean) => void;
+};
 
 /** A fillable field of the PDF, shown as a live box on top of the page. */
-function FieldBox({ field, scale, passive, onFill }: FieldProps) {
+function FieldBox({ field, scale, passive, page, ed, onFill }: FieldProps) {
   const [value, setValue] = useState(field.value);
   const [checked, setChecked] = useState(field.checked);
   const [picking, setPicking] = useState(false);
@@ -175,6 +207,49 @@ function FieldBox({ field, scale, passive, onFill }: FieldProps) {
     focused.current = false;
     if (value !== field.value) onFill(field, value);
   };
+
+  if (field.kind === "signature" || field.kind === "initials") {
+    const kind = field.kind;
+    const stampKind = kind === "signature" ? "sign" : "initials";
+    const stamp = ed.stamps[stampKind];
+    const placeStamp = () => {
+      if (!stamp) {
+        ed.needStamp(stampKind);
+        return;
+      }
+      const ratio = Math.max(stamp.ratio, 0.1);
+      const maxWidth = field.w || (kind === "signature" ? 160 : 72);
+      const maxHeight = field.h || (kind === "signature" ? 42 : 28);
+      const width = Math.min(maxWidth, maxHeight * ratio);
+      const height = width / ratio;
+      const boxWidth = field.w || width;
+      const boxHeight = field.h || height;
+      const id = crypto.randomUUID();
+      ed.add({
+        id,
+        page,
+        kind: "image",
+        x: field.x + (boxWidth - width) / 2,
+        y: field.y + (boxHeight - height) / 2,
+        w: width,
+        h: height,
+        dataUrl: stamp.dataUrl,
+      });
+      ed.select(id);
+    };
+    return (
+      <button
+        {...shared}
+        type="button"
+        onClick={placeStamp}
+        className="absolute flex items-center justify-center overflow-hidden border border-dashed border-primary/70 bg-primary-soft/80 px-1 text-center font-medium text-primary hover:bg-primary-soft"
+      >
+        {stamp
+          ? `Place ${kind === "signature" ? "signature" : "initials"}`
+          : `Add ${kind === "signature" ? "signature" : "initials"}`}
+      </button>
+    );
+  }
 
   if (field.kind === "checkbox" || field.kind === "radio") {
     const radio = field.kind === "radio";
@@ -273,13 +348,24 @@ function FieldBox({ field, scale, passive, onFill }: FieldProps) {
               "absolute flex items-center justify-center text-primary outline-primary hover:bg-primary-soft focus-visible:outline-2",
               passive && "pointer-events-none",
             )}
-            style={{ left: (field.x + field.w) * scale - side, top: field.y * scale, width: side, height: field.h * scale }}
+            style={{
+              left: (field.x + field.w) * scale - side,
+              top: field.y * scale,
+              width: side,
+              height: field.h * scale,
+            }}
           >
             <CalendarDays style={{ width: side * 0.7, height: side * 0.7 }} />
           </button>
         </PopoverTrigger>
         <PopoverContent className="w-auto p-0" align="end" onPointerDown={stop} onMouseDown={stop}>
-          <Calendar mode="single" captionLayout="dropdown" startMonth={new Date(1920, 0)} endMonth={new Date(2100, 11)} onSelect={pick} />
+          <Calendar
+            mode="single"
+            captionLayout="dropdown"
+            startMonth={new Date(1920, 0)}
+            endMonth={new Date(2100, 11)}
+            onSelect={pick}
+          />
         </PopoverContent>
       </Popover>
     </>
@@ -301,7 +387,18 @@ type Props = {
   ed: EditorApi;
 };
 
-export function PageView({ doc, index, size, redraw, width, marks, fields, onFill, design, ed }: Props) {
+export function PageView({
+  doc,
+  index,
+  size,
+  redraw,
+  width,
+  marks,
+  fields,
+  onFill,
+  design,
+  ed,
+}: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [visible, setVisible] = useState(false);
@@ -393,7 +490,16 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
       ed.select(null);
     } else if (tool === "text") {
       const id = newId();
-      ed.add({ id, page: index, kind: "text", x: p.x, y: p.y - ed.textSize * 0.6, text: "", size: ed.textSize, color: ed.color });
+      ed.add({
+        id,
+        page: index,
+        kind: "text",
+        x: p.x,
+        y: p.y - ed.textSize * 0.6,
+        text: "",
+        size: ed.textSize,
+        color: ed.color,
+      });
       ed.select(id);
       ed.startEdit(id);
     } else if (tool === "draw" || tool === "highlight") {
@@ -401,11 +507,30 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
       setBoth(
         tool === "draw"
           ? { id: newId(), page: index, kind: "path", points: [p], color: ed.color, width: 2 }
-          : { id: newId(), page: index, kind: "highlight", x: p.x, y: p.y, w: 0, h: 0, color: HIGHLIGHT },
+          : {
+              id: newId(),
+              page: index,
+              kind: "highlight",
+              x: p.x,
+              y: p.y,
+              w: 0,
+              h: 0,
+              color: HIGHLIGHT,
+            },
       );
     } else if (isShape(tool)) {
       e.currentTarget.setPointerCapture(e.pointerId);
-      setBoth({ id: newId(), page: index, kind: "shape", shape: tool, x: p.x, y: p.y, w: 0, h: 0, ...ed.shapeStyles[tool] });
+      setBoth({
+        id: newId(),
+        page: index,
+        kind: "shape",
+        shape: tool,
+        x: p.x,
+        y: p.y,
+        w: 0,
+        h: 0,
+        ...ed.shapeStyles[tool],
+      });
     } else {
       const stamp = ed.stamps[tool];
       if (!stamp) {
@@ -415,7 +540,16 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
       const w = tool === "sign" ? Math.min(160, size.w * 0.4) : Math.min(60, size.w * 0.2);
       const h = w / stamp.ratio;
       const id = newId();
-      ed.add({ id, page: index, kind: "image", x: p.x - w / 2, y: p.y - h / 2, w, h, dataUrl: stamp.dataUrl });
+      ed.add({
+        id,
+        page: index,
+        kind: "image",
+        x: p.x - w / 2,
+        y: p.y - h / 2,
+        w,
+        h,
+        dataUrl: stamp.dataUrl,
+      });
       ed.select(id);
     }
   };
@@ -429,7 +563,18 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
       const ox = (d as { ox?: number }).ox ?? d.x;
       const oy = (d as { oy?: number }).oy ?? d.y;
       // The draft remembers where the drag began (ox, oy) so it can grow in any direction.
-      setBoth(Object.assign({ ...d, x: Math.min(ox, p.x), y: Math.min(oy, p.y), w: Math.abs(p.x - ox), h: Math.abs(p.y - oy) }, { ox, oy }));
+      setBoth(
+        Object.assign(
+          {
+            ...d,
+            x: Math.min(ox, p.x),
+            y: Math.min(oy, p.y),
+            w: Math.abs(p.x - ox),
+            h: Math.abs(p.y - oy),
+          },
+          { ox, oy },
+        ),
+      );
     }
   };
 
@@ -439,7 +584,16 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
     setBoth(null);
     if (d.kind === "highlight") {
       if (d.w < 3 || d.h < 3) return;
-      ed.add({ id: d.id, page: d.page, kind: "highlight", x: d.x, y: d.y, w: d.w, h: d.h, color: d.color });
+      ed.add({
+        id: d.id,
+        page: d.page,
+        kind: "highlight",
+        x: d.x,
+        y: d.y,
+        w: d.w,
+        h: d.h,
+        color: d.color,
+      });
     } else if (d.kind === "shape") {
       // A plain click places the shape at a handy size; dragging draws it to size.
       const clicked = d.w < 3 || d.h < 3;
@@ -447,7 +601,18 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
       const h = clicked ? (d.shape === "rect" ? 60 : 14) : d.h;
       const x = clicked ? d.x - w / 2 : d.x;
       const y = clicked ? d.y - h / 2 : d.y;
-      ed.add({ id: d.id, page: d.page, kind: "shape", shape: d.shape, x, y, w, h, stroke: d.stroke, fill: d.fill });
+      ed.add({
+        id: d.id,
+        page: d.page,
+        kind: "shape",
+        shape: d.shape,
+        x,
+        y,
+        w,
+        h,
+        stroke: d.stroke,
+        fill: d.fill,
+      });
       ed.select(d.id);
     } else ed.add(d);
   };
@@ -463,7 +628,11 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
       data-testid={`page-${index + 1}`}
       className={cn(
         "relative mx-auto scroll-mt-32 bg-card shadow-sheet",
-        ed.tool === "select" ? "cursor-default" : ed.tool === "text" ? "cursor-text" : "cursor-crosshair",
+        ed.tool === "select"
+          ? "cursor-default"
+          : ed.tool === "text"
+            ? "cursor-text"
+            : "cursor-crosshair",
         (ed.tool === "draw" || ed.tool === "highlight" || isShape(ed.tool)) && "touch-none",
       )}
       style={{ width, height }}
@@ -473,17 +642,27 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
       onPointerCancel={finish}
       onMouseDown={(e) => ed.tool === "text" && e.preventDefault()}
     >
-      <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 size-full" aria-label={`Page ${index + 1}`} />
-      {!design && fields.map((f) => (
-        <FieldBox
-          key={f.id}
-          field={f}
-          scale={scale}
-          passive={ed.tool !== "select" && ed.tool !== "text"}
-          onFill={onFill}
-        />
-      ))}
-      <svg viewBox={`0 0 ${size.w} ${size.h}`} className="pointer-events-none absolute inset-0 size-full overflow-visible">
+      <canvas
+        ref={canvasRef}
+        className="pointer-events-none absolute inset-0 size-full"
+        aria-label={`Page ${index + 1}`}
+      />
+      {!design &&
+        fields.map((f) => (
+          <FieldBox
+            key={f.id}
+            field={f}
+            scale={scale}
+            page={index}
+            ed={ed}
+            passive={ed.tool !== "select" && ed.tool !== "text"}
+            onFill={onFill}
+          />
+        ))}
+      <svg
+        viewBox={`0 0 ${size.w} ${size.h}`}
+        className="pointer-events-none absolute inset-0 size-full overflow-visible"
+      >
         {all.map((m) => {
           const sel = ed.selectedId === m.id;
           if (m.kind === "highlight")
@@ -497,7 +676,11 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
                 height={m.h}
                 fill={m.color}
                 fillOpacity={0.4}
-                className={cn("mix-blend-multiply", sel && "stroke-primary", grabbable && "cursor-move touch-none")}
+                className={cn(
+                  "mix-blend-multiply",
+                  sel && "stroke-primary",
+                  grabbable && "cursor-move touch-none",
+                )}
                 strokeWidth={sel ? 1.5 : 0}
                 style={{ pointerEvents: grabbable ? "all" : "none" }}
                 onPointerDown={(e) => grab(e, m, "move")}
@@ -505,10 +688,38 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
             );
           if (m.kind === "path")
             return (
-              <g key={m.id} data-mark="path" onPointerDown={(e) => grab(e, m, "move")} className={cn(grabbable && "cursor-move touch-none")}>
-                <path d={pathData(m.points)} fill="none" stroke="transparent" strokeWidth={14} style={{ pointerEvents: grabbable ? "stroke" : "none" }} />
-                {sel && <path d={pathData(m.points)} fill="none" className="stroke-primary" strokeOpacity={0.35} strokeWidth={m.width + 5} strokeLinecap="round" strokeLinejoin="round" />}
-                <path d={pathData(m.points)} fill="none" stroke={m.color} strokeWidth={m.width} strokeLinecap="round" strokeLinejoin="round" />
+              <g
+                key={m.id}
+                data-mark="path"
+                onPointerDown={(e) => grab(e, m, "move")}
+                className={cn(grabbable && "cursor-move touch-none")}
+              >
+                <path
+                  d={pathData(m.points)}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={14}
+                  style={{ pointerEvents: grabbable ? "stroke" : "none" }}
+                />
+                {sel && (
+                  <path
+                    d={pathData(m.points)}
+                    fill="none"
+                    className="stroke-primary"
+                    strokeOpacity={0.35}
+                    strokeWidth={m.width + 5}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+                <path
+                  d={pathData(m.points)}
+                  fill="none"
+                  stroke={m.color}
+                  strokeWidth={m.width}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
               </g>
             );
           if (m.kind === "shape") {
@@ -517,20 +728,68 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
             const fill = m.fill ?? "none";
             const move = cn(grabbable && "cursor-move touch-none");
             // Empty shapes are grabbed by their outline, so what lies inside them stays clickable.
-            const hit = { pointerEvents: grabbable ? (m.fill || m.shape === "dot" ? "all" : "stroke") : "none" } as const;
+            const hit = {
+              pointerEvents: grabbable ? (m.fill || m.shape === "dot" ? "all" : "stroke") : "none",
+            } as const;
             return (
-              <g key={m.id} data-mark="shape" data-shape={m.shape} onPointerDown={(e) => grab(e, m, "move")} className={move}>
+              <g
+                key={m.id}
+                data-mark="shape"
+                data-shape={m.shape}
+                onPointerDown={(e) => grab(e, m, "move")}
+                className={move}
+              >
                 {m.shape === "rect" ? (
                   <>
-                    <rect x={m.x} y={m.y} width={m.w} height={m.h} fill={fill} stroke={stroke} strokeWidth={lw} />
-                    <rect x={m.x} y={m.y} width={m.w} height={m.h} fill="transparent" stroke="transparent" strokeWidth={12} style={hit} />
+                    <rect
+                      x={m.x}
+                      y={m.y}
+                      width={m.w}
+                      height={m.h}
+                      fill={fill}
+                      stroke={stroke}
+                      strokeWidth={lw}
+                    />
+                    <rect
+                      x={m.x}
+                      y={m.y}
+                      width={m.w}
+                      height={m.h}
+                      fill="transparent"
+                      stroke="transparent"
+                      strokeWidth={12}
+                      style={hit}
+                    />
                   </>
                 ) : m.shape === "dot" ? (
-                  <ellipse cx={m.x + m.w / 2} cy={m.y + m.h / 2} rx={m.w / 2} ry={m.h / 2} fill={fill} stroke={stroke} strokeWidth={lw} style={hit} />
+                  <ellipse
+                    cx={m.x + m.w / 2}
+                    cy={m.y + m.h / 2}
+                    rx={m.w / 2}
+                    ry={m.h / 2}
+                    fill={fill}
+                    stroke={stroke}
+                    strokeWidth={lw}
+                    style={hit}
+                  />
                 ) : (
                   <>
-                    <path d={shapePath(m)} fill="none" stroke={m.stroke ?? "#111111"} strokeWidth={lw} strokeLinecap="round" strokeLinejoin="round" />
-                    <rect x={m.x} y={m.y} width={m.w} height={m.h} fill="transparent" style={{ pointerEvents: grabbable ? "all" : "none" }} />
+                    <path
+                      d={shapePath(m)}
+                      fill="none"
+                      stroke={m.stroke ?? "#111111"}
+                      strokeWidth={lw}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <rect
+                      x={m.x}
+                      y={m.y}
+                      width={m.w}
+                      height={m.h}
+                      fill="transparent"
+                      style={{ pointerEvents: grabbable ? "all" : "none" }}
+                    />
                   </>
                 )}
               </g>
@@ -540,14 +799,22 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
         })}
       </svg>
       {marks.map((m) => {
-        if (m.kind === "text") return <TextBox key={m.id} mark={m} scale={scale} ed={ed} onGrab={(e) => grab(e, m, "move")} />;
+        if (m.kind === "text")
+          return (
+            <TextBox key={m.id} mark={m} scale={scale} ed={ed} onGrab={(e) => grab(e, m, "move")} />
+          );
         const sel = ed.selectedId === m.id;
         if (m.kind === "shape")
           return sel ? (
             <div
               key={m.id}
               className="pointer-events-none absolute outline-1 outline-offset-4 outline-primary outline-dashed"
-              style={{ left: m.x * scale, top: m.y * scale, width: m.w * scale, height: m.h * scale }}
+              style={{
+                left: m.x * scale,
+                top: m.y * scale,
+                width: m.w * scale,
+                height: m.h * scale,
+              }}
             >
               <span
                 role="slider"
@@ -566,10 +833,19 @@ export function PageView({ doc, index, size, redraw, width, marks, fields, onFil
             data-mark="image"
             onMouseDown={(e) => e.stopPropagation()}
             onPointerDown={(e) => (grabbable || stampTool ? grab(e, m, "move") : undefined)}
-            className={cn("absolute touch-none select-none outline-offset-2 outline-primary", sel && "outline-2", (grabbable || stampTool) && "cursor-move")}
+            className={cn(
+              "absolute touch-none select-none outline-offset-2 outline-primary",
+              sel && "outline-2",
+              (grabbable || stampTool) && "cursor-move",
+            )}
             style={{ left: m.x * scale, top: m.y * scale, width: m.w * scale, height: m.h * scale }}
           >
-            <img src={m.dataUrl} alt="" draggable={false} className="pointer-events-none size-full" />
+            <img
+              src={m.dataUrl}
+              alt=""
+              draggable={false}
+              className="pointer-events-none size-full"
+            />
             {sel && (
               <span
                 role="slider"
