@@ -1,4 +1,4 @@
-import { degrees, PDFDocument } from "pdf-lib";
+import { degrees, PDFDocument, PDFRef } from "pdf-lib";
 
 export async function countPages(bytes: Uint8Array): Promise<number> {
   const doc = await PDFDocument.load(bytes);
@@ -19,7 +19,8 @@ export async function mergeAround(
   let offset = 0;
   for (const bytes of before) {
     const src = await PDFDocument.load(bytes);
-    for (const page of await out.copyPages(src, src.getPageIndices())) out.insertPage(offset++, page);
+    for (const page of await out.copyPages(src, src.getPageIndices()))
+      out.insertPage(offset++, page);
   }
   for (const bytes of after) {
     const src = await PDFDocument.load(bytes);
@@ -29,13 +30,18 @@ export async function mergeAround(
 }
 
 /** Inserts other PDFs' pages into the working document so that the first of them becomes page `at` (counted from 0). */
-export async function insertPages(base: Uint8Array, files: Uint8Array[], at: number): Promise<{ bytes: Uint8Array; count: number }> {
+export async function insertPages(
+  base: Uint8Array,
+  files: Uint8Array[],
+  at: number,
+): Promise<{ bytes: Uint8Array; count: number }> {
   const out = await PDFDocument.load(base);
   const start = Math.max(0, Math.min(out.getPageCount(), at));
   let count = 0;
   for (const bytes of files) {
     const src = await PDFDocument.load(bytes);
-    for (const page of await out.copyPages(src, src.getPageIndices())) out.insertPage(start + count++, page);
+    for (const page of await out.copyPages(src, src.getPageIndices()))
+      out.insertPage(start + count++, page);
   }
   return { bytes: await out.save(), count };
 }
@@ -53,6 +59,41 @@ export async function movePage(bytes: Uint8Array, from: number, to: number): Pro
 export async function deletePage(bytes: Uint8Array, index: number): Promise<Uint8Array> {
   const doc = await PDFDocument.load(bytes);
   if (doc.getPageCount() <= 1) throw new Error("A PDF must have at least one page.");
+  const page = doc.getPage(index);
+  const annotations = page.node.Annots();
+  const form = doc.getForm();
+
+  // Remove widgets from the AcroForm tree before detaching the page. Otherwise fields
+  // from the deleted page remain in the document and can break later form edits/downloads.
+  for (const field of [...form.getFields()]) {
+    const widgets = field.acroField.getWidgets();
+    const remove = widgets.flatMap((widget, widgetIndex) => {
+      const ref = doc.context.getObjectRef(widget.dict);
+      const belongsToPage =
+        widget.P() === page.ref || (ref !== undefined && (annotations?.indexOf(ref) ?? -1) >= 0);
+      return belongsToPage ? [{ widgetIndex, ref }] : [];
+    });
+    if (remove.length === 0) continue;
+
+    if (remove.length === widgets.length) {
+      for (const { ref } of remove) if (ref) page.node.removeAnnot(ref);
+      const kids = field.acroField.normalizedEntries().Kids;
+      const childRefs = Array.from({ length: kids.size() }, (_, i) => kids.get(i)).filter(
+        (ref): ref is PDFRef => ref instanceof PDFRef,
+      );
+      form.acroForm.removeField(field.acroField);
+      for (const ref of childRefs) doc.context.delete(ref);
+      doc.context.delete(field.ref);
+      continue;
+    }
+
+    for (const { widgetIndex, ref } of remove.sort((a, b) => b.widgetIndex - a.widgetIndex)) {
+      if (ref) page.node.removeAnnot(ref);
+      field.acroField.removeWidget(widgetIndex);
+      if (ref && ref !== field.ref) doc.context.delete(ref);
+    }
+  }
+
   doc.removePage(index);
   return doc.save();
 }
@@ -74,13 +115,17 @@ export function movedIndex(index: number, from: number, to: number): number {
 }
 
 export const isPdfFile = (f: File) => f.type === "application/pdf" || /\.pdf$/i.test(f.name);
-export const isImageFile = (f: File) => f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name);
+export const isImageFile = (f: File) =>
+  f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name);
 
 /**
  * Turns a picture into a one-page PDF, fitted on a page of the given size (US Letter by default)
  * and turned sideways for wide pictures. Runs in the browser only.
  */
-export async function imageToPdf(file: File, size: { w: number; h: number } = { w: 612, h: 792 }): Promise<Uint8Array> {
+export async function imageToPdf(
+  file: File,
+  size: { w: number; h: number } = { w: 612, h: 792 },
+): Promise<Uint8Array> {
   const bitmap = await createImageBitmap(file);
   const shrink = Math.min(1, 3000 / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
@@ -95,7 +140,9 @@ export async function imageToPdf(file: File, size: { w: number; h: number } = { 
   }
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
-  const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, photo ? "image/jpeg" : "image/png", 0.9));
+  const blob = await new Promise<Blob | null>((done) =>
+    canvas.toBlob(done, photo ? "image/jpeg" : "image/png", 0.9),
+  );
   if (!blob) throw new Error("This picture could not be read");
   const data = new Uint8Array(await blob.arrayBuffer());
 
@@ -106,9 +153,17 @@ export async function imageToPdf(file: File, size: { w: number; h: number } = { 
   const wide = canvas.width > canvas.height;
   const page = doc.addPage(wide ? [long, short] : [short, long]);
   const margin = 24;
-  const scale = Math.min((page.getWidth() - margin * 2) / image.width, (page.getHeight() - margin * 2) / image.height);
+  const scale = Math.min(
+    (page.getWidth() - margin * 2) / image.width,
+    (page.getHeight() - margin * 2) / image.height,
+  );
   const w = image.width * scale;
   const h = image.height * scale;
-  page.drawImage(image, { x: (page.getWidth() - w) / 2, y: (page.getHeight() - h) / 2, width: w, height: h });
+  page.drawImage(image, {
+    x: (page.getWidth() - w) / 2,
+    y: (page.getHeight() - h) / 2,
+    width: w,
+    height: h,
+  });
   return doc.save();
 }
