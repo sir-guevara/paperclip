@@ -57,55 +57,66 @@ export async function movePage(bytes: Uint8Array, from: number, to: number): Pro
 
 /** Removes a page from the working PDF. A PDF must retain at least one page. */
 export async function deletePage(bytes: Uint8Array, index: number): Promise<Uint8Array> {
-  const doc = await PDFDocument.load(bytes);
-  if (doc.getPageCount() <= 1) throw new Error("A PDF must have at least one page.");
-  const page = doc.getPage(index);
+  let stage = "loading the PDF";
   try {
-    const annotations = page.node.Annots();
-    const form = doc.getForm();
+    const doc = await PDFDocument.load(bytes);
+    if (doc.getPageCount() <= 1) throw new Error("A PDF must have at least one page.");
+    stage = "reading the selected page";
+    const page = doc.getPage(index);
+    stage = "cleaning up page form fields";
+    try {
+      const annotations = page.node.Annots();
+      const form = doc.getForm();
 
-    // Remove widgets from the AcroForm tree before detaching the page. Some PDFs have
-    // incomplete field trees, so clean each field independently and still allow the page
-    // itself to be removed if one malformed field cannot be inspected.
-    for (const field of [...form.getFields()]) {
-      try {
-        const widgets = field.acroField.getWidgets();
-        const remove = widgets.flatMap((widget, widgetIndex) => {
-          const ref = doc.context.getObjectRef(widget.dict);
-          const belongsToPage =
-            widget.P() === page.ref ||
-            (ref !== undefined && (annotations?.indexOf(ref) ?? -1) >= 0);
-          return belongsToPage ? [{ widgetIndex, ref }] : [];
-        });
-        if (remove.length === 0) continue;
+      // Remove widgets from the AcroForm tree before detaching the page. Some PDFs have
+      // incomplete field trees, so clean each field independently and still allow the page
+      // itself to be removed if one malformed field cannot be inspected.
+      for (const field of [...form.getFields()]) {
+        try {
+          const widgets = field.acroField.getWidgets();
+          const remove = widgets.flatMap((widget, widgetIndex) => {
+            const ref = doc.context.getObjectRef(widget.dict);
+            const belongsToPage =
+              widget.P() === page.ref ||
+              (ref !== undefined && (annotations?.indexOf(ref) ?? -1) >= 0);
+            return belongsToPage ? [{ widgetIndex, ref }] : [];
+          });
+          if (remove.length === 0) continue;
 
-        if (remove.length === widgets.length) {
-          for (const { ref } of remove) if (ref) page.node.removeAnnot(ref);
-          const kids = field.acroField.normalizedEntries().Kids;
-          const childRefs = Array.from({ length: kids.size() }, (_, i) => kids.get(i)).filter(
-            (ref): ref is PDFRef => ref instanceof PDFRef,
-          );
-          form.acroForm.removeField(field.acroField);
-          for (const ref of childRefs) doc.context.delete(ref);
-          doc.context.delete(field.ref);
-          continue;
+          if (remove.length === widgets.length) {
+            for (const { ref } of remove) if (ref) page.node.removeAnnot(ref);
+            const kids = field.acroField.normalizedEntries().Kids;
+            const childRefs = Array.from({ length: kids.size() }, (_, i) => kids.get(i)).filter(
+              (ref): ref is PDFRef => ref instanceof PDFRef,
+            );
+            form.acroForm.removeField(field.acroField);
+            for (const ref of childRefs) doc.context.delete(ref);
+            doc.context.delete(field.ref);
+            continue;
+          }
+
+          for (const { widgetIndex, ref } of remove.sort((a, b) => b.widgetIndex - a.widgetIndex)) {
+            if (ref) page.node.removeAnnot(ref);
+            field.acroField.removeWidget(widgetIndex);
+            if (ref && ref !== field.ref) doc.context.delete(ref);
+          }
+        } catch (error) {
+          console.warn("Skipping an unreadable form field while deleting a PDF page.", error);
         }
-
-        for (const { widgetIndex, ref } of remove.sort((a, b) => b.widgetIndex - a.widgetIndex)) {
-          if (ref) page.node.removeAnnot(ref);
-          field.acroField.removeWidget(widgetIndex);
-          if (ref && ref !== field.ref) doc.context.delete(ref);
-        }
-      } catch (error) {
-        console.warn("Skipping an unreadable form field while deleting a PDF page.", error);
       }
+    } catch (error) {
+      console.warn("Skipping form cleanup while deleting a PDF page.", error);
     }
+    stage = "removing the page from the PDF page tree";
+    doc.removePage(index);
+    stage = "saving the updated PDF";
+    // Deleting a page does not change field values. Avoid rebuilding every form
+    // appearance here because some PDFs contain malformed appearance streams.
+    return await doc.save({ updateFieldAppearances: false });
   } catch (error) {
-    console.warn("Skipping form cleanup while deleting a PDF page.", error);
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Page deletion failed while ${stage}: ${detail}`, { cause: error });
   }
-
-  doc.removePage(index);
-  return doc.save();
 }
 
 /** Turns a page clockwise by 90 degrees. */
