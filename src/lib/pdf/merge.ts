@@ -1,4 +1,5 @@
-import { degrees, PDFDocument, PDFRef } from "pdf-lib";
+import { degrees, PDFArray, PDFDocument, PDFName, PDFRef } from "pdf-lib";
+import { openPdf, renderPageSnapshotToPng } from "./pdfjs";
 
 export async function countPages(bytes: Uint8Array): Promise<number> {
   const doc = await PDFDocument.load(bytes);
@@ -63,6 +64,36 @@ export async function deletePage(bytes: Uint8Array, index: number): Promise<Uint
     if (doc.getPageCount() <= 1) throw new Error("A PDF must have at least one page.");
     stage = "reading the selected page";
     const page = doc.getPage(index);
+    // pdf-lib can load some PDFs whose page content refs point into unsupported object streams.
+    // Saving those files drops page contents. Rebuild every retained page visually from PDF.js
+    // before pdf-lib rewrites the page tree so all printed content stays aligned and visible.
+    const rasterPages = doc.getPages().flatMap((candidate, pageIndex) => {
+      if (pageIndex === index) return [];
+      const contents = candidate.node.Contents();
+      if (!contents) return [];
+      const chunks =
+        contents instanceof PDFArray
+          ? Array.from({ length: contents.size() }, (_, i) => contents.get(i))
+          : [contents];
+      const unresolved = chunks.some((chunk) => {
+        const stream = chunk instanceof PDFRef ? doc.context.lookup(chunk) : chunk;
+        return !stream || typeof (stream as { getContents?: unknown }).getContents !== "function";
+      });
+      return unresolved ? [pageIndex] : [];
+    });
+    const backgrounds = new Map<number, Uint8Array>();
+    if (rasterPages.length) {
+      stage = "preserving the page backgrounds";
+      const visual = await openPdf(bytes);
+      try {
+        for (let pageIndex = 0; pageIndex < doc.getPageCount(); pageIndex++) {
+          if (pageIndex === index) continue;
+          backgrounds.set(pageIndex, await renderPageSnapshotToPng(visual, pageIndex + 1));
+        }
+      } finally {
+        await visual.loadingTask.destroy();
+      }
+    }
     stage = "cleaning up page form fields";
     try {
       const annotations = page.node.Annots();
@@ -109,6 +140,21 @@ export async function deletePage(bytes: Uint8Array, index: number): Promise<Uint
     }
     stage = "removing the page from the PDF page tree";
     doc.removePage(index);
+    if (backgrounds.size) {
+      stage = "restoring the page backgrounds";
+      for (const [oldIndex, png] of backgrounds) {
+        const pageIndex = oldIndex > index ? oldIndex - 1 : oldIndex;
+        const target = doc.getPage(pageIndex);
+        target.node.delete(PDFName.of("Contents"));
+        const image = await doc.embedPng(png);
+        target.drawImage(image, {
+          x: 0,
+          y: 0,
+          width: target.getWidth(),
+          height: target.getHeight(),
+        });
+      }
+    }
     stage = "saving the updated PDF";
     // Deleting a page does not change field values. Avoid rebuilding every form
     // appearance here because some PDFs contain malformed appearance streams.

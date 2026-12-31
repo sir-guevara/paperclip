@@ -20,7 +20,10 @@ export function loadPdfjs(): Promise<PdfJs> {
 export async function openPdf(bytes: Uint8Array): Promise<PdfJsDocument> {
   const pdfjs = await loadPdfjs();
   // pdf.js takes ownership of the buffer it is given, so hand it a copy.
-  return pdfjs.getDocument({ data: bytes.slice() }).promise;
+  return pdfjs.getDocument({
+    data: bytes.slice(),
+    standardFontDataUrl: new URL("/standard_fonts/", location.origin).href,
+  }).promise;
 }
 
 export async function renderPageToCanvas(
@@ -46,4 +49,40 @@ export async function renderPageToCanvas(
   await task.promise;
   // Each new set of filled-in values leaves a copy of the page's drawing steps behind; drop them.
   page.cleanup();
+}
+
+/**
+ * Captures everything visible on a page when its source has content streams that pdf-lib cannot
+ * preserve. The resulting image is used as the page content after deleting a page from that PDF.
+ */
+export async function renderPageSnapshotToPng(
+  doc: PdfJsDocument,
+  pageNumber: number,
+): Promise<Uint8Array> {
+  const pdfjs = await loadPdfjs();
+  const page = await doc.getPage(pageNumber);
+  const unit = page.getViewport({ scale: 1, rotation: 0 });
+  const scale = Math.min(2, 2400 / Math.max(unit.width, unit.height));
+  const viewport = page.getViewport({ scale, rotation: 0 });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.ceil(viewport.width));
+  canvas.height = Math.max(1, Math.ceil(viewport.height));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas is not available");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({
+    canvas,
+    canvasContext: ctx,
+    viewport,
+    annotationMode: pdfjs.AnnotationMode.ENABLE,
+  }).promise;
+  page.cleanup();
+  const blob = await new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob(
+      (value) => (value ? resolve(value) : reject(new Error("Couldn't capture the PDF page."))),
+      "image/png",
+    ),
+  );
+  return new Uint8Array(await blob.arrayBuffer());
 }

@@ -13,6 +13,16 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useWorkspace } from "@/components/Workspace";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { dateFormatOf, looksLikeDate } from "@/lib/pdf/dates";
 import {
   addField,
@@ -327,6 +337,7 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
   const [fit, setFit] = useState(800);
   const [zoom, setZoom] = useState(1);
   const [current, setCurrent] = useState(1);
+  const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
   const [thumbs, setThumbs] = useState(true);
   const areaRef = useRef<HTMLDivElement>(null);
   const shown = useRef<PdfJsDocument | null>(null);
@@ -547,6 +558,13 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
 
   const deletePageAt = (index: number) => {
     if (count <= 1) return;
+    setDeleteTarget(index);
+  };
+
+  const confirmDeletePage = () => {
+    const index = deleteTarget;
+    if (index === null || count <= 1) return;
+    setDeleteTarget(null);
     void update(async (b) => ({
       bytes: await deletePage(b, index),
       marks: (ms) =>
@@ -615,7 +633,7 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
           >
             {view.pages.map((size, i) => (
               <Thumb
-                key={i}
+                key={`${shownRev}-${i}`}
                 doc={view.doc}
                 index={i}
                 count={count}
@@ -682,7 +700,7 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
           <div className="w-max min-w-full space-y-6">
             {view.pages.map((size, i) => (
               <PageView
-                key={i}
+                key={`${shownRev}-${i}`}
                 doc={view.doc}
                 index={i}
                 size={size}
@@ -793,6 +811,31 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
           </div>
         </div>
       )}
+
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => !open && setDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Delete page {deleteTarget === null ? "" : deleteTarget + 1}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This page will be removed from the document. You can’t undo this change.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={confirmDeletePage}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Delete page
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

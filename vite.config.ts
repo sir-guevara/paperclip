@@ -6,6 +6,6 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   resolve: { tsconfigPaths: true },
-  plugins: [tailwindcss(), tanstackStart(), nitro({ preset: "node-server" }), react()],
+  plugins: [tailwindcss(), tanstackStart(), nitro({ preset: "bun" }), react()],
   server: { host: "0.0.0.0" },
 });

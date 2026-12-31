@@ -4,7 +4,7 @@ Paperclip is a browser-based PDF editor for filling forms, adding text and signa
 
 ## Development
 
-Requires Bun and Node.js 20.19+ or 22.12+.
+Requires Bun.
 
 ```sh
 bun install
