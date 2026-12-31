@@ -338,6 +338,7 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
   const [zoom, setZoom] = useState(1);
   const [current, setCurrent] = useState(1);
   const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
+  const [deletingPage, setDeletingPage] = useState(false);
   const [thumbs, setThumbs] = useState(true);
   const areaRef = useRef<HTMLDivElement>(null);
   const shown = useRef<PdfJsDocument | null>(null);
@@ -557,21 +558,26 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
   };
 
   const deletePageAt = (index: number) => {
-    if (count <= 1) return;
+    if (count <= 1 || deletingPage) return;
     setDeleteTarget(index);
   };
 
-  const confirmDeletePage = () => {
+  const confirmDeletePage = async () => {
     const index = deleteTarget;
-    if (index === null || count <= 1) return;
-    setDeleteTarget(null);
-    void update(async (b) => ({
-      bytes: await deletePage(b, index),
-      marks: (ms) =>
-        ms
-          .filter((m) => m.page !== index)
-          .map((m) => (m.page > index ? { ...m, page: m.page - 1 } : m)),
-    }));
+    if (index === null || count <= 1 || deletingPage) return;
+    setDeletingPage(true);
+    try {
+      await update(async (b) => ({
+        bytes: await deletePage(b, index),
+        marks: (ms) =>
+          ms
+            .filter((m) => m.page !== index)
+            .map((m) => (m.page > index ? { ...m, page: m.page - 1 } : m)),
+      }));
+    } finally {
+      setDeletingPage(false);
+      setDeleteTarget(null);
+    }
   };
 
   const rotatePageAt = (index: number) => {
@@ -814,7 +820,7 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
 
       <AlertDialog
         open={deleteTarget !== null}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
+        onOpenChange={(open) => !open && !deletingPage && setDeleteTarget(null)}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -826,12 +832,17 @@ export function DocumentView({ editing, designing }: { editing: boolean; designi
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={deletingPage}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              onClick={confirmDeletePage}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={deletingPage}
+              onClick={(event) => {
+                event.preventDefault();
+                void confirmDeletePage();
+              }}
+              className="inline-flex items-center gap-2 bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              Delete page
+              {deletingPage && <Loader2 className="size-4 animate-spin" />}
+              {deletingPage ? "Deleting…" : "Delete page"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
